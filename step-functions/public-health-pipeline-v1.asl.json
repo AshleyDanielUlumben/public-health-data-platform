@@ -1,0 +1,311 @@
+{
+  "Comment": "Public health county susceptibility v1 pipeline - Glue orchestration with Data Quality gate",
+  "QueryLanguage": "JSONPath",
+  "StartAt": "BuildCountyTimeSpine",
+  "States": {
+    "BuildCountyTimeSpine": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "build-county-time-spine"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "BuildIndependentDatasets"
+    },
+    "BuildIndependentDatasets": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "BuildOutbreakHistoryFeatures",
+          "States": {
+            "BuildOutbreakHistoryFeatures": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "Parameters": {
+                "JobName": "build-county-outbreak-history_features"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "BuildOutbreakLabels3yr",
+          "States": {
+            "BuildOutbreakLabels3yr": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "Parameters": {
+                "JobName": "build-county-outbreak-labels-3yr"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "BuildCountyPopulationAnnual",
+          "States": {
+            "BuildCountyPopulationAnnual": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "Parameters": {
+                "JobName": "build-county-population-annual"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "BuildCountySVIVintage",
+          "States": {
+            "BuildCountySVIVintage": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "Parameters": {
+                "JobName": "build-county-svi-vintage"
+              },
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": null,
+      "Next": "BuildCountyStructuralFeaturesV1"
+    },
+    "BuildCountyStructuralFeaturesV1": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "build-county-structural-features-v1"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "BuildCountyModelingDatasetV1"
+    },
+    "BuildCountyModelingDatasetV1": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "build-county-modeling-dataset-v1"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "StartDataQualityEvaluation"
+    },
+    "StartDataQualityEvaluation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:startDataQualityRulesetEvaluationRun",
+      "Parameters": {
+        "DataSource": {
+          "GlueTable": {
+            "DatabaseName": "public_health_curated",
+            "TableName": "county_modeling_dataset_v1"
+          }
+        },
+        "Role": "arn:aws:iam::905418257247:role/AWSGlueServiceRole-DataEngineeringLab",
+        "RulesetNames": [
+          "county-modeling-dataset-v1-quality"
+        ],
+        "NumberOfWorkers": 5,
+        "Timeout": 60,
+        "AdditionalRunOptions": {
+          "CloudWatchMetricsEnabled": true,
+          "ResultsS3Prefix": "s3://ulumben-public-health-de-lab-2026/quality-results/public_health/county_modeling_dataset_v1/"
+        }
+      },
+      "ResultPath": "$.dq_start",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 10,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "WaitForDataQuality"
+    },
+    "WaitForDataQuality": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "CheckDataQualityRun"
+    },
+    "CheckDataQualityRun": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getDataQualityRulesetEvaluationRun",
+      "Parameters": {
+        "RunId.$": "$.dq_start.RunId"
+      },
+      "ResultPath": "$.dq_status",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 10,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "DataQualityRunStatus"
+    },
+    "DataQualityRunStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "SUCCEEDED",
+          "Next": "GetDataQualityResult"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "FINISHED",
+          "Next": "GetDataQualityResult"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "FAILED",
+          "Next": "PipelineFailed"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "TIMEOUT",
+          "Next": "PipelineFailed"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "TIMED_OUT",
+          "Next": "PipelineFailed"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "STOPPED",
+          "Next": "PipelineFailed"
+        },
+        {
+          "Variable": "$.dq_status.Status",
+          "StringEquals": "CANCELED",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Default": "WaitForDataQuality"
+    },
+    "GetDataQualityResult": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getDataQualityResult",
+      "Parameters": {
+        "ResultId.$": "$.dq_status.ResultIds[0]"
+      },
+      "ResultPath": "$.dq_result",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 10,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "PipelineFailed"
+        }
+      ],
+      "Next": "DataQualityPassed"
+    },
+    "DataQualityPassed": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.dq_result.Score",
+          "NumericEquals": 1,
+          "Next": "PipelineSucceeded"
+        }
+      ],
+      "Default": "PipelineFailed"
+    },
+    "PipelineSucceeded": {
+      "Type": "Succeed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PublicHealthPipelineFailed",
+      "Cause": "A Glue job or the final Glue Data Quality gate failed. Inspect Step Functions execution history, Glue job logs, and Data Quality results."
+    }
+  }
+}

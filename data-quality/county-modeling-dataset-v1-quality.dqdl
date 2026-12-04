@@ -1,0 +1,77 @@
+# Example rules: Completeness "colA" between 0.4 and 0.8, ColumnCount > 10
+Rules = [
+
+    # Expected v1 table grain
+    RowCount = 43979,
+    IsPrimaryKey "county_geoid" "feature_cutoff_year",
+
+    # County/time snapshot
+    IsComplete "county_geoid",
+    IsComplete "feature_cutoff_year",
+    ColumnValues "feature_cutoff_year" >= 2005,
+    ColumnValues "feature_cutoff_year" <= 2018,
+    IsComplete "feature_cutoff_date",
+    IsComplete "reference_period",
+    ColumnValues "reference_period" in [
+        "2002_2011",
+        "2012_2016",
+        "2017_2021"
+    ],
+
+    # Structural features
+    Completeness "population" >= 0.999,
+    ColumnValues "population" > 0
+        where "population is not null",
+
+    Completeness "svi_rpl_themes" >= 0.999,
+    ColumnValues "svi_rpl_themes" >= 0
+    where "svi_rpl_themes is not null",
+
+    ColumnValues "svi_rpl_themes" <= 1
+    where "svi_rpl_themes is not null",
+
+    # Historical outbreak features
+    IsComplete "has_prior_observed_outbreak",
+    IsComplete "prior_3yr_outbreak_count",
+    ColumnValues "prior_3yr_outbreak_count" >= 0,
+
+    IsComplete "prior_5yr_outbreak_count",
+    ColumnValues "prior_5yr_outbreak_count" >= 0,
+
+    Completeness "years_since_last_observed_outbreak" = 1
+        where "has_prior_observed_outbreak = true",
+
+    ColumnValues "years_since_last_observed_outbreak" >= 0
+        where "years_since_last_observed_outbreak is not null",
+
+    # Target
+    IsComplete "target_outbreak_next_3yr",
+    IsComplete "target_outbreak_count_next_3yr",
+    ColumnValues "target_outbreak_count_next_3yr" >= 0,
+    IsComplete "target_window_start_date",
+    IsComplete "target_window_end_date",
+
+    # Modeling eligibility
+    IsComplete "population_missing",
+    IsComplete "svi_missing",
+    IsComplete "model_a_feature_complete",
+    IsComplete "model_v1_eligible",
+
+    # Temporal split metadata
+    IsComplete "development_split_role",
+    ColumnValues "development_split_role" in [
+        "internal_train",
+        "internal_embargo",
+        "internal_validation",
+        "not_in_internal_split"
+    ],
+
+    IsComplete "final_split_role",
+    ColumnValues "final_split_role" in [
+        "development_pool",
+        "final_embargo",
+        "final_test"
+    ],
+
+    IsComplete "_processed_at"
+]

@@ -1,0 +1,28 @@
+{
+    "sheets":[
+        {
+            "source_sheet": "NORSMain",
+            "dataset_name": "nors_main_outbreaks"
+        },
+        {
+            "source_sheet":"Counties",
+            "dataset_name":"nors_county_information"
+        },
+        {
+            "source_sheet":"States",
+            "dataset_name":"nors_states_information"
+        },
+        {
+            "source_sheet":"Symptoms",
+            "dataset_name":"nors_symptoms_information"
+        },
+        {
+            "source_sheet":"GenEtiology",
+            "dataset_name":"nors_genetiology_information"
+        },
+        {
+            "source_sheet":"GenIsolates",
+            "dataset_name":"nors_genisolates_information"
+        }
+    ]
+}
