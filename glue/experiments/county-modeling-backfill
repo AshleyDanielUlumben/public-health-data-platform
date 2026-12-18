@@ -1,0 +1,212 @@
+
+import sys
+import boto3
+
+from awsglue.utils import getResolvedOptions
+from awsglue.context import GlueContext
+from awsglue.job import Job
+from pyspark.context import SparkContext
+from pyspark.sql import functions as F
+
+# --------------------------------------------------
+# 1. Resolve runtime parameters
+# --------------------------------------------------
+
+args = getResolvedOptions(
+    sys.argv,
+    [
+        "JOB_NAME",
+        "bucket_name",
+        "run_mode",
+        "start_cutoff_year",
+        "end_cutoff_year"
+    ]
+)
+
+bucket = args["bucket_name"]
+run_mode = args["run_mode"]
+start_year = int(args["start_cutoff_year"])
+end_year = int(args["end_cutoff_year"])
+
+# Validate execution parameters
+if run_mode != "backfill":
+    raise ValueError("This experimental job supports backfill mode only.")
+
+if not 2005 <= start_year <= end_year <= 2018:
+    raise ValueError("Invalid cutoff-year range.")
+
+years = list(range(start_year, end_year + 1))
+
+print(f"Backfill years: {years}")
+
+# --------------------------------------------------
+# 2. Initialize Glue and Spark
+# --------------------------------------------------
+
+sc = SparkContext.getOrCreate()
+glueContext = GlueContext(sc)
+spark = glueContext.spark_session
+
+job = Job(glueContext)
+job.init(args["JOB_NAME"], args)
+
+# --------------------------------------------------
+# 3. Define source and target
+# --------------------------------------------------
+
+SOURCE_PATH = (
+    f"s3://{bucket}/curated/public_health/"
+    "county_modeling_dataset_v1/"
+)
+
+TARGET_PREFIX = (
+    "sandbox/partitioning/"
+    "county_modeling_dataset_v1/"
+)
+
+TARGET_PATH = f"s3://{bucket}/{TARGET_PREFIX}"
+
+# --------------------------------------------------
+# 4. Read and filter the source dataset
+# --------------------------------------------------
+
+df = spark.read.parquet(SOURCE_PATH)
+
+backfill_df = df.filter(
+    F.col("feature_cutoff_year").between(
+        start_year, end_year
+    )
+)
+
+# --------------------------------------------------
+# 5. Validate incoming data before overwriting
+# --------------------------------------------------
+
+expected_counts = {
+    year: 3140 if year <= 2011
+    else 3143 if year <= 2016
+    else 3142
+    for year in range(2005, 2019)
+}
+
+stats = (
+    backfill_df
+    .groupBy("feature_cutoff_year")
+    .agg(
+        F.count("*").alias("row_count"),
+        F.countDistinct("county_geoid").alias("unique_counties")
+    )
+    .collect()
+)
+
+observed = {
+    row["feature_cutoff_year"]: row
+    for row in stats
+}
+
+for year in years:
+
+    row = observed.get(year)
+
+    if (
+        row is None
+        or row["row_count"] != expected_counts[year]
+        or row["unique_counties"] != expected_counts[year]
+    ):
+        raise ValueError(
+            f"Data integrity validation failed for {year}"
+        )
+
+print("All requested partitions passed pre-write validation.")
+
+# --------------------------------------------------
+# 6. Capture existing S3 object metadata
+# --------------------------------------------------
+
+s3 = boto3.client("s3")
+
+def get_manifest():
+    manifest = {}
+
+    paginator = s3.get_paginator("list_objects_v2")
+
+    for page in paginator.paginate(
+        Bucket=bucket,
+        Prefix=TARGET_PREFIX
+    ):
+        for obj in page.get("Contents", []):
+            manifest[obj["Key"]] = (
+                obj["ETag"],
+                obj["Size"],
+                obj["LastModified"].isoformat()
+            )
+
+    return manifest
+
+before = get_manifest()
+
+selected_prefixes = tuple(
+    f"{TARGET_PREFIX}feature_cutoff_year={year}/"
+    for year in years
+)
+
+# Confirm that target partitions already exist
+for prefix in selected_prefixes:
+    if not any(
+        key.startswith(prefix) and key.endswith(".parquet")
+        for key in before
+    ):
+        raise ValueError(f"Missing target partition: {prefix}")
+
+# --------------------------------------------------
+# 7. Replace only requested partitions
+# --------------------------------------------------
+
+for year in years:
+
+    partition_df = backfill_df.filter(
+        F.col("feature_cutoff_year") == year
+    )
+
+    partition_path = (
+        f"{TARGET_PATH}feature_cutoff_year={year}/"
+    )
+
+    print(f"Replacing partition: {year}")
+
+    (
+        partition_df
+        .drop("feature_cutoff_year")
+        .coalesce(1)
+        .write
+        .mode("overwrite")
+        .parquet(partition_path)
+    )
+
+    print(f"Completed partition: {year}")
+
+# --------------------------------------------------
+# 8. Verify unaffected S3 objects
+# --------------------------------------------------
+
+after = get_manifest()
+
+preserved_before = {
+    key: value
+    for key, value in before.items()
+    if not key.startswith(selected_prefixes)
+}
+
+preserved_after = {
+    key: value
+    for key, value in after.items()
+    if not key.startswith(selected_prefixes)
+}
+
+if preserved_before != preserved_after:
+    raise RuntimeError("Unexpected changes outside backfill range.")
+
+print("All unaffected S3 objects remain unchanged.")
+print(f"Successfully replaced {len(years)} partitions.")
+
+job.commit()
